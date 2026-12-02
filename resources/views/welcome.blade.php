@@ -468,7 +468,7 @@
         </div>
         <div class="org-card">
           <div class="avatar"><i class="fas fa-laptop-code"></i></div>
-          <h3>Jocelyn Crisostomo Gonzalez</h3>
+          <h3>Miguel Ángel Juarez Sánchez</h3>
           <ul><li>Programación</li><li>Soporte técnico</li><li>Marketing</li></ul>
         </div>
       </div>
