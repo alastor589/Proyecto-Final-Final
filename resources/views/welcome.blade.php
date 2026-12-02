@@ -468,7 +468,7 @@
         </div>
         <div class="org-card">
           <div class="avatar"><i class="fas fa-laptop-code"></i></div>
-          <h3>Miguel Ángel Juarez Sánchez</h3>
+          <h3>Jocelyn Crisóstomo González</h3>
           <ul><li>Programación</li><li>Soporte técnico</li><li>Marketing</li></ul>
         </div>
       </div>
@@ -714,6 +714,7 @@
   const categoriesList = Object.keys(productsData);
   let cart = [];
   let currentCategory = "Todos";
+  let enviandoPedido = false;
 
   async function guardarPedidoEnServidor(datosPedido) {
     try {
@@ -940,6 +941,8 @@
 
   // ===== BOTÓN PAGAR CON STRIPE =====
   document.getElementById('btnPagarStripe').addEventListener('click', async () => {
+    if (enviandoPedido) return;
+
     const nombre = document.getElementById('chkNombre').value.trim();
     const telefono = document.getElementById('chkTelefono').value.trim();
     const direccion = document.getElementById('chkDireccion').value.trim();
@@ -963,6 +966,7 @@
 
     const btn = document.getElementById('btnPagarStripe');
     const loadingMsg = document.getElementById('stripeLoadingMsg');
+    enviandoPedido = true;
     btn.disabled = true;
     btn.innerText = '⏳ Procesando...';
     loadingMsg.style.display = 'block';
@@ -980,9 +984,6 @@
 
       if (error) {
         document.getElementById('stripe-card-errors').innerText = error.message;
-        btn.disabled = false;
-        btn.innerText = '🔐 Pagar con tarjeta';
-        loadingMsg.style.display = 'none';
         return;
       }
 
@@ -1000,9 +1001,6 @@
       });
 
       document.getElementById('checkoutModal').style.display = 'none';
-      btn.disabled = false;
-      btn.innerText = '🔐 Pagar con tarjeta';
-      loadingMsg.style.display = 'none';
 
       const successModal = document.createElement('div');
       successModal.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.5);z-index:9999;display:flex;align-items:center;justify-content:center;';
@@ -1025,6 +1023,8 @@
     } catch(err) {
       console.error(err);
       alert('❌ Error al procesar el pago. Intenta de nuevo.');
+    } finally {
+      enviandoPedido = false;
       btn.disabled = false;
       btn.innerText = '🔐 Pagar con tarjeta';
       loadingMsg.style.display = 'none';
@@ -1066,7 +1066,10 @@
   });
 
   // Enviar pedido por WhatsApp (GUARDA EN LARAVEL + TRYTON Y ABRE WHATSAPP)
-  document.getElementById('btnEnviarWhatsapp').onclick = async () => {
+  const btnEnviarWhatsapp = document.getElementById('btnEnviarWhatsapp');
+  btnEnviarWhatsapp.onclick = async () => {
+    if (enviandoPedido) return;
+
     const nombre = document.getElementById('chkNombre').value.trim();
     const telefono = document.getElementById('chkTelefono').value.trim();
     const direccion = document.getElementById('chkDireccion').value.trim();
@@ -1094,37 +1097,48 @@
 
     const total = cart.reduce((a, b) => a + b.price, 0);
 
-    await guardarPedidoEnServidor({
-      phone: telefono,
-      address: direccion,
-      city: colonia,
-      preferred_date: fecha,
-      preferred_time: hora,
-      payment_method: metodos[metodoPago.value],
-      total: total,
-      items: cart
-    });
+    enviandoPedido = true;
+    btnEnviarWhatsapp.disabled = true;
+    const textoOriginal = btnEnviarWhatsapp.innerText;
+    btnEnviarWhatsapp.innerText = '⏳ Guardando solicitud...';
 
-    let msg = `¡Hola Pixu Solutions! Quiero solicitar una cotización 💻\n\n`;
-    msg += `👤 *Nombre:* ${nombre}\n`;
-    msg += `📞 *Teléfono:* ${telefono}\n`;
-    msg += `📍 *Dirección:* ${direccion}${colonia ? ', ' + colonia : ''}\n`;
-    if (fecha) msg += `📅 *Fecha preferida:* ${fecha}\n`;
-    if (hora) msg += `⏰ *Hora preferida:* ${hora}\n`;
-    msg += `\n🛠️ *Servicios:*\n`;
-    cart.forEach(item => {
-      msg += `• ${item.name} — desde $${fmt(item.price)} MXN\n`;
-      if (item.note && item.note !== 'Sin detalles adicionales') msg += `  📝 Detalles: ${item.note}\n`;
-    });
-    msg += `\n💰 *Total estimado: $${fmt(total)} MXN*\n`;
-    msg += `💳 *Método de pago:* ${metodos[metodoPago.value]}\n\n`;
-    msg += `Quedo atento(a) a su confirmación y cotización final. ¡Gracias!`;
+    try {
+      await guardarPedidoEnServidor({
+        phone: telefono,
+        address: direccion,
+        city: colonia,
+        preferred_date: fecha,
+        preferred_time: hora,
+        payment_method: metodos[metodoPago.value],
+        total: total,
+        items: cart
+      });
 
-    document.getElementById('checkoutModal').style.display = 'none';
-    cart = [];
-    updateCartUI();
+      let msg = `¡Hola Pixu Solutions! Quiero solicitar una cotización 💻\n\n`;
+      msg += `👤 *Nombre:* ${nombre}\n`;
+      msg += `📞 *Teléfono:* ${telefono}\n`;
+      msg += `📍 *Dirección:* ${direccion}${colonia ? ', ' + colonia : ''}\n`;
+      if (fecha) msg += `📅 *Fecha preferida:* ${fecha}\n`;
+      if (hora) msg += `⏰ *Hora preferida:* ${hora}\n`;
+      msg += `\n🛠️ *Servicios:*\n`;
+      cart.forEach(item => {
+        msg += `• ${item.name} — desde $${fmt(item.price)} MXN\n`;
+        if (item.note && item.note !== 'Sin detalles adicionales') msg += `  📝 Detalles: ${item.note}\n`;
+      });
+      msg += `\n💰 *Total estimado: $${fmt(total)} MXN*\n`;
+      msg += `💳 *Método de pago:* ${metodos[metodoPago.value]}\n\n`;
+      msg += `Quedo atento(a) a su confirmación y cotización final. ¡Gracias!`;
 
-    window.open(`${WHATSAPP_URL}?text=${encodeURIComponent(msg)}`, '_blank');
+      document.getElementById('checkoutModal').style.display = 'none';
+      cart = [];
+      updateCartUI();
+
+      window.open(`${WHATSAPP_URL}?text=${encodeURIComponent(msg)}`, '_blank');
+    } finally {
+      enviandoPedido = false;
+      btnEnviarWhatsapp.disabled = false;
+      btnEnviarWhatsapp.innerText = textoOriginal;
+    }
   };
 
   function finalizarPorWhatsApp() {
