@@ -49,4 +49,46 @@ class StoreController extends Controller
             'tryton_synced' => !is_null($trytonSaleId)
         ]);
     }
+
+    public function syncOrderFromTryton(Order $order, TrytonService $tryton)
+    {
+        if (!$order->tryton_sale_id) {
+            return response()->json([
+                'success' => false,
+                'message' => 'El pedido no tiene un ID de venta vinculado en Tryton.',
+                'order' => $order
+            ], 404);
+        }
+
+        $datosTryton = $tryton->obtenerEstadoVenta((int) $order->tryton_sale_id);
+
+        if (!is_array($datosTryton) || empty($datosTryton)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'No se pudieron obtener datos actualizados desde Tryton.',
+                'order' => $order
+            ], 502);
+        }
+
+        $actualizaciones = [];
+
+        if (!empty($datosTryton['state'])) {
+            $actualizaciones['status'] = (string) $datosTryton['state'];
+        }
+
+        if (isset($datosTryton['total_amount']) && is_numeric($datosTryton['total_amount'])) {
+            $actualizaciones['total'] = (float) $datosTryton['total_amount'];
+        }
+
+        if (!empty($actualizaciones)) {
+            $order->update($actualizaciones);
+            $order->refresh();
+        }
+
+        return response()->json([
+            'success' => true,
+            'tryton_data' => $datosTryton,
+            'order' => $order
+        ]);
+    }
 }

@@ -8,6 +8,7 @@ Route::get('/', [StoreController::class, 'index'])->name('home');
 
 Route::middleware(['auth'])->group(function () {
     Route::post('/pedidos', [StoreController::class, 'storeOrder'])->name('orders.store');
+    Route::match(['get', 'post'], '/pedidos/{order}/sync-tryton', [StoreController::class, 'syncOrderFromTryton'])->name('orders.sync.tryton');
 });
 
 Route::middleware(['auth', 'admin'])->prefix('admin')->name('admin.')->group(function () {

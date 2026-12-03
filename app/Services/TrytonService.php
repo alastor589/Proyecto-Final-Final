@@ -23,13 +23,18 @@ class TrytonService
         return new \stdClass();
     }
 
+    protected function buildToken(array $auth): string
+    {
+        return base64_encode("{$this->user}:{$auth['user_id']}:{$auth['session']}");
+    }
+
     protected function login(): ?array
     {
         try {
             $response = Http::timeout(6)->post($this->url, [
                 'id' => 1,
                 'method' => 'common.db.login',
-                'params' => [$this->user, ['password' => $this->password], 'es']
+                'params' => [$this->user, ['password' => $this->password], 'es'],
             ]);
 
             if (!$response->successful()) {
@@ -55,25 +60,35 @@ class TrytonService
 
     protected function rpc(string $token, int $id, string $method, array $params = []): ?array
     {
-        $response = Http::timeout(8)
-            ->withHeaders([
-                'Authorization' => "Session {$token}",
-                'Content-Type' => 'application/json',
-            ])
-            ->post($this->url, [
-                'id' => $id,
-                'method' => $method,
-                'params' => $params,
-            ]);
+        try {
+            $response = Http::timeout(8)
+                ->withHeaders([
+                    'Authorization' => "Session {$token}",
+                    'Content-Type' => 'application/json',
+                ])
+                ->post($this->url, [
+                    'id' => $id,
+                    'method' => $method,
+                    'params' => $params,
+                ]);
 
-        $data = $response->json();
+            if (!$response->successful()) {
+                Log::warning("Respuesta HTTP {$response->status()} en método JSON-RPC {$method}");
+                return null;
+            }
 
-        if (!empty($data['error'])) {
-            Log::error("Error JSON-RPC en método {$method}: " . json_encode($data['error']));
+            $data = $response->json();
+
+            if (!empty($data['error'])) {
+                Log::error("Error JSON-RPC en método {$method}: " . json_encode($data['error']));
+                return null;
+            }
+
+            return $data;
+        } catch (\Throwable $e) {
+            Log::error("Excepción JSON-RPC en método {$method}: " . $e->getMessage());
             return null;
         }
-
-        return $data;
     }
 
     protected function obtenerOCrearCliente(string $token, $user, $order): ?int
@@ -85,7 +100,7 @@ class TrytonService
             0,
             1,
             null,
-            $this->ctx()
+            $this->ctx(),
         ]);
 
         $existingIds = $searchData['result'] ?? [];
@@ -95,7 +110,7 @@ class TrytonService
 
         $createData = $this->rpc($token, 3, 'model.party.party.create', [
             [['name' => $nombreCliente]],
-            $this->ctx()
+            $this->ctx(),
         ]);
 
         $createdIds = $createData['result'] ?? [];
@@ -115,7 +130,7 @@ class TrytonService
 
         foreach ($contactos as $idx => $contacto) {
             $this->rpc($token, 10 + $idx, 'model.party.contact_mechanism.create', [[
-                array_merge(['party' => $partyId], $contacto)
+                array_merge(['party' => $partyId], $contacto),
             ], $this->ctx()]);
         }
 
@@ -134,7 +149,7 @@ class TrytonService
             $companyRead = $this->rpc($token, 21, 'model.company.company.read', [
                 [$companyId],
                 ['currency'],
-                $this->ctx()
+                $this->ctx(),
             ]);
             if (!empty($companyRead['result'][0]['currency'])) {
                 $currencyId = (int) $companyRead['result'][0]['currency'];
@@ -147,7 +162,7 @@ class TrytonService
                 0,
                 1,
                 null,
-                $this->ctx()
+                $this->ctx(),
             ]);
             if (!empty($mxnSearch['result'][0])) {
                 $currencyId = (int) $mxnSearch['result'][0];
@@ -157,6 +172,92 @@ class TrytonService
         return [$companyId, $currencyId];
     }
 
+    protected function obtenerUnidadMedidaDefecto(string $token): ?int
+    {
+        // Busca primero una unidad tipo "Unit" / "Unidad" si existe, o toma cualquiera disponible
+        $uomSearch = $this->rpc($token, 25, 'model.product.uom.search', [
+            [],
+            0,
+            1,
+            null,
+            $this->ctx(),
+        ]);
+
+        $ids = $uomSearch['result'] ?? [];
+        if (!empty($ids) && is_numeric($ids[0])) {
+            return (int) $ids[0];
+        }
+
+        return null;
+    }
+
+    public function obtenerOCrearServicio(string $token, string $nombreServicio, float $precio = 0.0, int $rpcIdBase = 40): ?int
+    {
+        $nombreLimpio = trim($nombreServicio);
+        if ($nombreLimpio === '') {
+            return null;
+        }
+
+        $searchData = $this->rpc($token, $rpcIdBase, 'model.product.template.search', [
+            [['name', '=', $nombreLimpio]],
+            0,
+            1,
+            null,
+            $this->ctx(),
+        ]);
+
+        $existingIds = $searchData['result'] ?? [];
+        if (!empty($existingIds)) {
+            return (int) $existingIds[0];
+        }
+
+        $uomId = $this->obtenerUnidadMedidaDefecto($token);
+        if ($uomId === null) {
+            Log::warning("No se encontró ninguna unidad de medida (UoM) en Tryton para crear el servicio '{$nombreLimpio}'.");
+            return null;
+        }
+
+        $templateData = [
+            'name' => $nombreLimpio,
+            'list_price' => (float) $precio,
+            'type' => 'service',
+            'default_uom' => $uomId,
+            'active' => true,
+        ];
+
+        // En Tryton JSON-RPC, model.product.template.create espera [[{...}], context]
+        $createData = $this->rpc($token, $rpcIdBase + 1, 'model.product.template.create', [
+            [[$templateData]],
+            $this->ctx(),
+        ]);
+
+        $createdIds = $createData['result'] ?? [];
+        return !empty($createdIds) ? (int) $createdIds[0] : null;
+    }
+
+    public function sincronizarServiciosDesdePedido(string $token, $order): array
+    {
+        $idsServicios = [];
+        if (!is_array($order->items)) {
+            return $idsServicios;
+        }
+
+        foreach ($order->items as $index => $item) {
+            $nombre = $item['name'] ?? null;
+            if (!$nombre) {
+                continue;
+            }
+
+            $precio = isset($item['price']) && is_numeric($item['price']) ? (float) $item['price'] : 0.0;
+            $templateId = $this->obtenerOCrearServicio($token, (string) $nombre, $precio, 40 + ($index * 2));
+            if ($templateId) {
+                $idsServicios[] = $templateId;
+            }
+        }
+
+        return $idsServicios;
+    }
+
     public function registrarVentaEnTryton($user, $order): ?int
     {
         $auth = $this->login();
@@ -164,7 +265,7 @@ class TrytonService
             return null;
         }
 
-        $token = base64_encode("{$this->user}:{$auth['user_id']}:{$auth['session']}");
+        $token = $this->buildToken($auth);
 
         try {
             $partyId = $this->obtenerOCrearCliente($token, $user, $order);
@@ -174,6 +275,8 @@ class TrytonService
             }
 
             [$companyId, $currencyId] = $this->obtenerEmpresaYMoneda($token);
+
+            $this->sincronizarServiciosDesdePedido($token, $order);
 
             $resumenServicios = '';
             if (is_array($order->items)) {
@@ -195,7 +298,7 @@ class TrytonService
 
             $saleRes = $this->rpc($token, 30, 'model.sale.sale.create', [
                 [$saleData],
-                $this->ctx()
+                $this->ctx(),
             ]);
 
             $saleIds = $saleRes['result'] ?? [];
@@ -208,5 +311,52 @@ class TrytonService
             Log::error('Error enviando venta a Tryton: ' . $e->getMessage());
             return null;
         }
+    }
+
+    public function obtenerEstadoVenta(int $trytonSaleId): ?array
+    {
+        $auth = $this->login();
+        if (!$auth) {
+            return null;
+        }
+
+        $token = $this->buildToken($auth);
+        $res = $this->rpc($token, 80, 'model.sale.sale.read', [
+            [$trytonSaleId],
+            ['number', 'state', 'description', 'total_amount'],
+            $this->ctx(),
+        ]);
+
+        return $res['result'][0] ?? null;
+    }
+
+    public function listarServiciosTryton(): array
+    {
+        $auth = $this->login();
+        if (!$auth) {
+            return [];
+        }
+
+        $token = $this->buildToken($auth);
+        $idsRes = $this->rpc($token, 90, 'model.product.template.search', [
+            [['type', '=', 'service'], ['active', '=', true]],
+            0,
+            100,
+            null,
+            $this->ctx(),
+        ]);
+
+        $ids = $idsRes['result'] ?? [];
+        if (empty($ids)) {
+            return [];
+        }
+
+        $readRes = $this->rpc($token, 91, 'model.product.template.read', [
+            [$ids],
+            ['name', 'list_price', 'active'],
+            $this->ctx(),
+        ]);
+
+        return $readRes['result'] ?? [];
     }
 }
